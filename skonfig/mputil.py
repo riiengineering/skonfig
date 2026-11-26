@@ -26,6 +26,8 @@ import signal
 
 import skonfig.logging
 
+__all__ = ("MPPool",)
+
 _logger = skonfig.logging.getLogger(__name__)
 
 
@@ -42,41 +44,35 @@ def mp_sig_handler(signum, frame):
     os.killpg(os.getpgrp(), signal.SIGKILL)
 
 
-def mp_pool_run(func, args=None, kwargs=None, *, jobs=None, return_values=False):
-    """Run func in jobs parallel jobs for every args/kwargs pair supplied.
+class MPPool:
+    def __init__(self, workers=1):
+        self.workers = workers
+        if workers > 1:
+            self.pool = cf.ThreadPoolExecutor(max_workers=workers)
+            self._exec_impl = self._exec_parallel
+        else:
+            self.pool = None
+            self._exec_impl = self._exec_seq
 
-    :param func: the function
-    :type func: callable
-    :param args: the args to pass to the func invocation
-    :type args: Iterable[Any]
-    :param kwargs: the kwargs to pass to the func invocation
-    :type kwargs: Iterable[Dict[String, Any]]
-    :param jobs: the number of parallel jobs
-    :type jobs: int
-    :param return_values: whether to return the return values of the functions
-    :type return_values: bool
-    :return: the results, one element for every func invocation
-    :rtype: List[Any]
-    """
-    if args and kwargs:
-        fargs = zip(args, kwargs)
-    elif args:
-        fargs = zip(args, itertools.repeat({}))
-    elif kwargs:
-        fargs = zip(itertools.repeat(()), kwargs)
-    else:
-        return ([] if return_values else None)
+    def __enter__(self):
+        return self
 
-    fargs = list(fargs)
-    # special case if just one element, run directly
-    if len(fargs) == 1:
-        (a, k) = fargs[0]
-        result = func(*a, **k)
-        return ([result] if return_values else None)
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self.pool is not None:
+            self.pool.shutdown(wait=True)
+        return False
 
-    with cf.ThreadPoolExecutor(jobs) as executor:
+    def _exec_seq(self, func, fargs, *, return_values=False):
+        results = (func(*a, **k) for (a, k) in fargs)
+        if return_values:
+            return list(results)
+        else:
+            consume(results)
+            return
+
+    def _exec_parallel(self, func, fargs, *, return_values=False):
         try:
-            futures = [executor.submit(func, *a, **k) for (a, k) in fargs]
+            futures = [self.pool.submit(func, *a, **k) for (a, k) in fargs]
             if return_values:
                 return [f.result() for f in futures]
             else:
@@ -86,19 +82,50 @@ def mp_pool_run(func, args=None, kwargs=None, *, jobs=None, return_values=False)
             mp_sig_handler(signal.SIGINT, None)
             raise
 
+    def _exec(self, func, args=None, kwargs=None, *, return_values=False):
+        if args and kwargs:
+            fargs = list(zip(args, kwargs))
+        elif args:
+            fargs = list(zip(args, itertools.repeat({})))
+        elif kwargs:
+            fargs = list(zip(itertools.repeat(()), kwargs))
+        else:
+            fargs = []
 
-def mp_pool_map(func, args=None, kwargs=None, *, jobs=None):
-    """Run func in jobs parallel jobs for every args/kwargs pair supplied.
+        if not fargs:
+            return ([] if return_values else None)
 
-    :param func: the function
-    :type func: callable
-    :param args: the args to pass to the func invocation
-    :type args: Iterable[Any]
-    :param kwargs: the kwargs to pass to the func invocation
-    :type kwargs: Iterable[Dict[String, Any]]
-    :param jobs: the number of parallel jobs
-    :type jobs: int
-    :return: the results, one element for every func invocation
-    :rtype: List[Any]
-    """
-    return mp_pool_run(func, args, kwargs, jobs=jobs, return_values=True)
+        # special case if just one element, run directly
+        if len(fargs) == 1:
+            (a, k) = fargs[0]
+            result = func(*a, **k)
+            return ([result] if return_values else None)
+
+        return self._exec_impl(func, fargs, return_values=return_values)
+
+    def exec(self, func, args=None, kwargs=None):
+        """Run func in jobs parallel jobs for every args/kwargs pair supplied.
+
+        :param func: the function
+        :type func: callable
+        :param args: the args to pass to the func invocation
+        :type args: Iterable[Any]
+        :param kwargs: the kwargs to pass to the func invocation
+        :type kwargs: Iterable[Dict[String, Any]]
+        :return: None
+        """
+        return self._exec(func, args, kwargs, return_values=False)
+
+    def map(self, func, args=None, kwargs=None):
+        """Run func in jobs parallel jobs for every args/kwargs pair supplied.
+
+        :param func: the function
+        :type func: callable
+        :param args: the args to pass to the func invocation
+        :type args: Iterable[Any]
+        :param kwargs: the kwargs to pass to the func invocation
+        :type kwargs: Iterable[Dict[String, Any]]
+        :return: the results, one element for every func invocation
+        :rtype: List[Any]
+        """
+        return self._exec(func, args, kwargs, return_values=True)
