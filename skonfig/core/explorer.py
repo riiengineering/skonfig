@@ -2,7 +2,7 @@
 #
 # 2011 Steven Armstrong (steven-cdist at armstrong.cc)
 # 2011 Nico Schottelius (nico-cdist at schottelius.org)
-# 2023,2025 Dennis Camera (dennis.camera at riiengineering.ch)
+# 2023,2025-2026 Dennis Camera (dennis.camera at riiengineering.ch)
 #
 # This file is part of skonfig.
 #
@@ -27,7 +27,6 @@ import os
 import skonfig
 import skonfig.logging
 
-from skonfig.mputil import mp_pool_run
 from skonfig.util import (listdir, shquot)
 
 """
@@ -65,7 +64,7 @@ type explorer is:
 
 class Explorer:
     """Executes explorers."""
-    def __init__(self, target_host, local, remote, jobs=None, dry_run=False):
+    def __init__(self, target_host, local, remote, dry_run=False):
         self.target_host = target_host
 
         self._open_logger()
@@ -90,7 +89,6 @@ class Explorer:
             self.env['__cdist_dry_run'] = '1'
 
         self._type_explorers_transferred = []
-        self.jobs = jobs
 
     def _open_logger(self):
         self.log = skonfig.logging.getLogger(self.target_host[0])
@@ -101,16 +99,17 @@ class Explorer:
         """Return a list of global explorer names."""
         return listdir(self.local.global_explorer_path, recursive=False)
 
-    def run_global_explorers(self, out_path):
+    def run_global_explorers(self, out_path, pool=None):
         """Run global explorers and save output to files in the given
         out_path directory.
         """
         self.log.verbose("Running global explorers")
         self.transfer_global_explorers()
-        if self.jobs is None:
-            self._run_global_explorers_seq(out_path)
+
+        if pool is not None:
+            self._run_global_explorers_parallel(out_path, pool)
         else:
-            self._run_global_explorers_parallel(out_path)
+            self._run_global_explorers_seq(out_path)
 
     def _run_global_explorer(self, explorer, out_path):
         try:
@@ -130,15 +129,16 @@ class Explorer:
         for explorer in self.list_global_explorer_names():
             self._run_global_explorer(explorer, out_path)
 
-    def _run_global_explorers_parallel(self, out_path):
+    def _run_global_explorers_parallel(self, out_path, pool):
         self.log.debug(
-            "Running global explorers in %s parallel jobs", self.jobs)
+            "Running global explorers in %s parallel jobs", pool.workers)
         global_explorers = self.list_global_explorer_names()
         if global_explorers:
             self.log.trace(
                 "Starting multiprocessing Pool for global explorers run")
-            args = [(e, out_path) for e in global_explorers]
-            mp_pool_run(self._run_global_explorer, args, jobs=self.jobs)
+            pool.exec(
+                self._run_global_explorer,
+                [(e, out_path) for e in global_explorers])
             self.log.trace("Multiprocessing run for global explorers finished")
 
     # logger is not pickable, so remove it when we pickle
@@ -158,7 +158,7 @@ class Explorer:
         if os.path.isdir(self.local.global_explorer_path):
             self.remote.transfer(self.local.global_explorer_path,
                                  self.remote.global_explorer_path,
-                                 self.jobs, umask=0o077)
+                                 umask=0o077)
 
     def run_global_explorer(self, explorer):
         """Run the given global explorer and return its output."""

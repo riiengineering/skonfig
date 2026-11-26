@@ -3,7 +3,7 @@
 # 2010-2015 Nico Schottelius (nico-cdist at schottelius.org)
 # 2013-2017 Steven Armstrong (steven-cdist at armstrong.cc)
 # 2016-2017 Darko Poljak (darko.poljak at gmail.com)
-# 2020-2021,2023,2025 Dennis Camera (dennis.camera at riiengineering.ch)
+# 2020-2021,2023,2025-2026 Dennis Camera (dennis.camera at riiengineering.ch)
 #
 # This file is part of skonfig.
 #
@@ -31,9 +31,9 @@ import skonfig
 import skonfig.exec.local
 import skonfig.exec.remote
 import skonfig.logging
+import skonfig.mputil
 
 from skonfig.exec.util import get_std_fd
-from skonfig.mputil import mp_pool_run
 from skonfig.util import (ipaddr, shquot)
 from skonfig.util.remoteutil import inspect_ssh_mux_opts
 
@@ -78,7 +78,7 @@ class Config:
         self.remove_remote_files_dirs = remove_remote_files_dirs
 
         self.explorer = skonfig.core.Explorer(
-            self.local.target_host, self.local, self.remote, jobs=self.jobs,
+            self.local.target_host, self.local, self.remote,
             dry_run=self.dry_run)
         self.manifest = skonfig.core.Manifest(
             self.local.target_host, self.local, dry_run=self.dry_run)
@@ -218,18 +218,19 @@ class Config:
 
         self._init_files_dirs()
 
-        self.explorer.run_global_explorers(self.local.global_explorer_out_path)
-        try:
-            self.manifest.run_initial_manifest(self.local.initial_manifest)
-        except skonfig.Error as e:
-            which = "init"
-            stdout_path = os.path.join(self.local.stdout_base_path, which)
-            stderr_path = os.path.join(self.local.stderr_base_path, which)
-            raise skonfig.InitialManifestError(
-                self.local.initial_manifest, stdout_path, stderr_path, e)
-        self.iterate_until_finished()
-        self._remove_files_dirs()
-        self.cleanup()
+        with skonfig.mputil.MPPool(self.jobs) as pool:
+            self.explorer.run_global_explorers(self.local.global_explorer_out_path, pool)
+            try:
+                self.manifest.run_initial_manifest(self.local.initial_manifest)
+            except skonfig.Error as e:
+                which = "init"
+                stdout_path = os.path.join(self.local.stdout_base_path, which)
+                stderr_path = os.path.join(self.local.stderr_base_path, which)
+                raise skonfig.InitialManifestError(
+                    self.local.initial_manifest, stdout_path, stderr_path, e)
+            self.iterate_until_finished(pool)
+            self._remove_files_dirs()
+            self.cleanup()
 
         self.local.save_cache(start_time)
         self.log.info("Finished %s run in %.2f seconds",
@@ -262,12 +263,12 @@ class Config:
             else:
                 yield cdist_object
 
-    def iterate_once(self):
+    def iterate_once(self, pool=None):
         """Iterate over the objects once - helper method for
         iterate_until_finished
         """
-        if self.jobs:
-            return self._iterate_once_parallel()
+        if pool is not None and pool.workers > 1:
+            return self._iterate_once_parallel(pool)
         else:
             return self._iterate_once_sequential()
 
@@ -300,8 +301,8 @@ class Config:
 
         return objects_changed
 
-    def _iterate_once_parallel(self):
-        self.log.debug("Iteration in parallel mode in %d jobs", self.jobs)
+    def _iterate_once_parallel(self, pool):
+        self.log.debug("Iteration in parallel mode in %d jobs", pool.workers)
         objects_changed = False
 
         cargo = []
@@ -338,16 +339,15 @@ class Config:
             else:
                 self.log.trace("Starting multiprocessing Pool for %d "
                                "parallel types explorers transferring", nt)
-                args = [(ct,) for ct in cargo_types]
-                mp_pool_run(self.explorer.transfer_type_explorers, args,
-                            jobs=self.jobs)
+                pool.exec(
+                    self.explorer.transfer_type_explorers,
+                    [(ct,) for ct in cargo_types])
                 self.log.trace(("Multiprocessing for parallel transferring "
                                 "types' explorers finished"))
 
             self.log.trace("Starting multiprocessing Pool for %d parallel "
                            "objects preparation", n)
-            args = [(c, False) for c in cargo]
-            mp_pool_run(self.object_prepare, args, jobs=self.jobs)
+            pool.exec(self.object_prepare, [(c, False) for c in cargo])
             self.log.trace(("Multiprocessing for parallel object "
                             "preparation finished"))
             objects_changed = True
@@ -398,8 +398,7 @@ class Config:
             elif chunk:
                 self.log.trace("Starting multiprocessing Pool for %d "
                                "parallel object run", n)
-                args = [(c,) for c in chunk]
-                mp_pool_run(self.object_run, args, jobs=self.jobs)
+                pool.exec(self.object_run, [(c,) for c in chunk])
                 self.log.trace(("Multiprocessing for parallel object "
                                 "run finished"))
                 objects_changed = True
@@ -444,7 +443,7 @@ class Config:
             _add_requirements(cdist_object, cdist_object.autorequire)
         return graph_check_cycle(graph)
 
-    def iterate_until_finished(self):
+    def iterate_until_finished(self, pool=None):
         """Go through all objects and solve them one after another"""
 
         objects_changed = True
@@ -456,7 +455,7 @@ class Config:
                 raise skonfig.UnresolvableRequirementsError(
                     "Cycle detected in object dependencies:\n{}!".format(
                         " -> ".join(path)))
-            objects_changed = self.iterate_once()
+            objects_changed = self.iterate_once(pool)
 
         # Check whether all objects have been finished
         unfinished_objects = []
