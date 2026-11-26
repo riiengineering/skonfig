@@ -319,37 +319,19 @@ class Config:
                 # objects_changed = True
                 cargo.append(cdist_object)
 
-        n = len(cargo)
-        if n == 1:
-            self.log.debug("Only one object, preparing sequentially")
-            self.object_prepare(cargo[0])
-            objects_changed = True
-        elif cargo:
+        if cargo:
             self.log.trace("Multiprocessing cargo: %s", cargo)
 
             cargo_types = set()
             for c in cargo:
                 cargo_types.add(c.cdist_type)
             self.log.trace("Multiprocessing cargo_types: %s", cargo_types)
-            nt = len(cargo_types)
-            if nt == 1:
-                self.log.debug(("Only one type, transferring explorers "
-                                "sequentially"))
-                self.explorer.transfer_type_explorers(cargo_types.pop())
-            else:
-                self.log.trace("Starting multiprocessing Pool for %d "
-                               "parallel types explorers transferring", nt)
+            if cargo_types:
                 pool.exec(
                     self.explorer.transfer_type_explorers,
                     [(ct,) for ct in cargo_types])
-                self.log.trace(("Multiprocessing for parallel transferring "
-                                "types' explorers finished"))
 
-            self.log.trace("Starting multiprocessing Pool for %d parallel "
-                           "objects preparation", n)
             pool.exec(self.object_prepare, [(c, False) for c in cargo])
-            self.log.trace(("Multiprocessing for parallel object "
-                            "preparation finished"))
             objects_changed = True
 
         del cargo[:]
@@ -388,20 +370,10 @@ class Config:
                     chunk = [cdist_object]
                     cargo.append(chunk)
 
-        for chunk in cargo:
+        for chunk in filter(None, cargo):
             self.log.trace("Running chunk: %s", chunk)
-            n = len(chunk)
-            if n == 1:
-                self.log.debug("Only one object, running sequentially")
-                self.object_run(chunk[0])
-                objects_changed = True
-            elif chunk:
-                self.log.trace("Starting multiprocessing Pool for %d "
-                               "parallel object run", n)
-                pool.exec(self.object_run, [(c,) for c in chunk])
-                self.log.trace(("Multiprocessing for parallel object "
-                                "run finished"))
-                objects_changed = True
+            pool.exec(self.object_run, [(c,) for c in chunk])
+            objects_changed = True
 
         return objects_changed
 
