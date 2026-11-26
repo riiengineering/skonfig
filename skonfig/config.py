@@ -33,7 +33,7 @@ import skonfig.exec.remote
 import skonfig.logging
 
 from skonfig.exec.util import get_std_fd
-from skonfig.mputil import (mp_pool_run, mp_sig_handler)
+from skonfig.mputil import mp_pool_run
 from skonfig.util import (ipaddr, shquot)
 from skonfig.util.remoteutil import inspect_ssh_mux_opts
 

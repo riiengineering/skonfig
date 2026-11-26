@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # 2016-2017 Darko Poljak (darko.poljak at gmail.com)
+# 2026 Dennis Camera (dennis.camera at riiengineering.ch)
 #
 # This file is part of skonfig.
 #
@@ -20,7 +21,6 @@
 
 import concurrent.futures as cf
 import itertools
-import multiprocessing as mp
 import os
 import signal
 
@@ -28,11 +28,13 @@ import skonfig.logging
 
 _logger = skonfig.logging.getLogger(__name__)
 
-if hasattr(mp, "set_start_method"):
-    mp.set_start_method("fork")
 
-if hasattr(mp, "get_start_method"):
-    _logger.trace("Multiprocessing start method is %s", mp.get_start_method())
+def consume(it):
+    try:
+        while True:
+            next(it)
+    except StopIteration:
+        return
 
 
 def mp_sig_handler(signum, frame):
@@ -40,42 +42,63 @@ def mp_sig_handler(signum, frame):
     os.killpg(os.getpgrp(), signal.SIGKILL)
 
 
-def _mp_run_method(self, fname, *args, **kwargs):
-    return getattr(self, fname)(*args, **kwargs)
+def mp_pool_run(func, args=None, kwargs=None, *, jobs=None, return_values=False):
+    """Run func in jobs parallel jobs for every args/kwargs pair supplied.
 
-
-def mp_pool_run(func, args=None, kwds=None, *, jobs=None):
-    """Run func using concurrent.futures.ProcessPoolExecutor with jobs jobs
-    and supplied iterables of args and kwds with one entry for each
-    parallel func instance.
-
-    Return list of results.
+    :param func: the function
+    :type func: callable
+    :param args: the args to pass to the func invocation
+    :type args: Iterable[Any]
+    :param kwargs: the kwargs to pass to the func invocation
+    :type kwargs: Iterable[Dict[String, Any]]
+    :param jobs: the number of parallel jobs
+    :type jobs: int
+    :param return_values: whether to return the return values of the functions
+    :type return_values: bool
+    :return: the results, one element for every func invocation
+    :rtype: List[Any]
     """
-    if args and kwds:
-        fargs = zip(args, kwds)
+    if args and kwargs:
+        fargs = zip(args, kwargs)
     elif args:
         fargs = zip(args, itertools.repeat({}))
-    elif kwds:
-        fargs = zip(itertools.repeat(()), kwds)
+    elif kwargs:
+        fargs = zip(itertools.repeat(()), kwargs)
     else:
-        return [func()]
+        return ([] if return_values else None)
 
-    if hasattr(func, "__self__"):
-        # Special case that wraps bound methods for pickling on Python < 3.3
-        fself = func.__self__
-        fname = func.__func__.__name__
+    fargs = list(fargs)
+    # special case if just one element, run directly
+    if len(fargs) == 1:
+        (a, k) = fargs[0]
+        result = func(*a, **k)
+        return ([result] if return_values else None)
 
-        func = _mp_run_method
-        fargs = (((fself, fname) + a, k) for (a, k) in fargs)
-
-    with cf.ProcessPoolExecutor(jobs) as executor:
+    with cf.ThreadPoolExecutor(jobs) as executor:
         try:
-            return [
-                f.result()
-                for f in cf.as_completed(
-                    [executor.submit(func, *a, **k)
-                     for a, k in fargs])
-                ]
+            futures = [executor.submit(func, *a, **k) for (a, k) in fargs]
+            if return_values:
+                return [f.result() for f in futures]
+            else:
+                cf.wait(futures, return_when=cf.ALL_COMPLETED)
+                return
         except KeyboardInterrupt:
             mp_sig_handler(signal.SIGINT, None)
             raise
+
+
+def mp_pool_map(func, args=None, kwargs=None, *, jobs=None):
+    """Run func in jobs parallel jobs for every args/kwargs pair supplied.
+
+    :param func: the function
+    :type func: callable
+    :param args: the args to pass to the func invocation
+    :type args: Iterable[Any]
+    :param kwargs: the kwargs to pass to the func invocation
+    :type kwargs: Iterable[Dict[String, Any]]
+    :param jobs: the number of parallel jobs
+    :type jobs: int
+    :return: the results, one element for every func invocation
+    :rtype: List[Any]
+    """
+    return mp_pool_run(func, args, kwargs, jobs=jobs, return_values=True)

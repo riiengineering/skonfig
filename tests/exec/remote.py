@@ -21,7 +21,6 @@
 import os
 import getpass
 import shutil
-import multiprocessing
 
 import cdist
 import tests as test
